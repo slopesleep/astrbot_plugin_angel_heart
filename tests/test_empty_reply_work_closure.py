@@ -7,6 +7,7 @@ running 无人收尾，同会话后续消息会一直撞 assistant_busy 直到�
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -73,6 +74,85 @@ def _start(plugin):
 
 def _active(plugin):
     return plugin.angel_context.work_ledger.get_active_works(CHAT)
+
+
+def _stream_event():
+    event = _event([Plain(text="已发出的正文")])
+    event.unified_msg_origin = "ningyin_weixin:GroupMessage:test|group|room%40chatroom|u"
+    event.get_group_id.return_value = "room@chatroom"
+    event.get_sender_id.return_value = "u"
+    event.is_stopped.return_value = False
+    event._has_send_oper = True
+    event.get_result.return_value.result_content_type = SimpleNamespace(name="STREAMING_FINISH")
+    extras = {"angelheart_work_id": WORK, "ningyin_record_public_reply": True}
+    event.get_extra.side_effect = extras.get
+    event.set_extra.side_effect = extras.__setitem__
+    return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["sent", "suppressed", "recalled"])
+async def test_stream_completion_releases_group_once(outcome):
+    from astrbot_plugin_angel_heart.core.ningyin_group import dialogue_id
+
+    plugin = _plugin()
+    ctx = plugin.angel_context
+    ctx.handle_message_sent = AsyncMock()
+    event = _stream_event()
+    event._has_send_oper = outcome != "suppressed"
+    event.is_stopped.return_value = outcome == "recalled"
+    group = dialogue_id(event)
+    assert group != event.unified_msg_origin
+    work = ctx.work_ledger.start_work(
+        chat_id=group, work_id=WORK, trigger_message_id="m1",
+        trigger_summary="在吗", kind="assistant",
+    )
+    await plugin.strip_markdown_on_decorating_result(event)
+    assert not ctx.work_ledger.get_active_works(group)
+    # 兼容随后还会收到普通发送通知的框架，不能重复结算或把失败改为成功。
+    await plugin.handle_message_sent(event)
+    plugin._release_unfinished_work(event)
+    if outcome == "sent":
+        assert work.status == "done"
+        ctx.handle_message_sent.assert_awaited_once()
+        ctx.debounce_manager.charge_reply_energy.assert_awaited_once()
+        ctx.conversation_ledger.add_message.assert_called_once()
+        key, entry = ctx.conversation_ledger.add_message.call_args.args
+        assert (key, entry["content"]) == (group, "已发出的正文")
+    else:
+        assert work.status == "failed"
+        ctx.handle_message_sent.assert_not_awaited()
+        ctx.debounce_manager.charge_reply_energy.assert_not_awaited()
+        ctx.conversation_ledger.add_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_pipeline_without_stream_finish_releases_own_work(error):
+    from astrbot_plugin_angel_heart.core.runtime_task_tracker import RuntimeTaskTracker
+
+    plugin = _plugin()
+    plugin._runtime_tasks = RuntimeTaskTracker(plugin._release_unfinished_work)
+    event = _stream_event()
+    event.unified_msg_origin = CHAT
+    _start(plugin)
+    ledger = plugin.angel_context.work_ledger
+    other = ledger.start_work(
+        chat_id="other", work_id=WORK, trigger_message_id="m2", trigger_summary="other"
+    )
+
+    async def pipeline():
+        await plugin._runtime_tasks.run(event, AsyncMock(), owns_pipeline=True)
+        assert _active(plugin)
+        raise error()
+
+    with pytest.raises(error):
+        await asyncio.create_task(pipeline())
+    await asyncio.sleep(0)
+    assert not _active(plugin)
+    assert ledger.get_recent_works(CHAT)[0].status == "failed"
+    assert other.status == "running"
+    plugin.angel_context.conversation_ledger.add_message.assert_not_called()
 
 
 @pytest.mark.parametrize(

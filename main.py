@@ -89,7 +89,7 @@ class AngelHeartPlugin(Star):
         # 白名单派生集合：按配置版本懒重建，热保存后下一轮自动跟上
         self._whitelist_cache: set = set()
         self._whitelist_token = None
-        self._runtime_tasks = RuntimeTaskTracker()
+        self._runtime_tasks = RuntimeTaskTracker(self._release_unfinished_work)
 
         # -- 获取插件数据目录 --
         plugin_data_dir = StarTools.get_data_dir("astrbot_plugin_angel_heart")
@@ -157,6 +157,22 @@ class AngelHeartPlugin(Star):
         logger.info("💖 AngelHeart智能回复员初始化完成 (事件扣押机制 V2 已启用)")
 
     # --- 核心事件处理 ---
+    def _release_unfinished_work(self, event: AstrMessageEvent) -> None:
+        """发送异常、撤回或取消可能跳过结束通知。只清理该事件仍在运行的工作。"""
+        try:
+            work_id = event.get_extra("angelheart_work_id")
+            if not work_id:
+                return
+            chat_id = dialogue_id(event)
+            ledger = self.angel_context.work_ledger
+            if any(w.work_id == work_id for w in ledger.get_active_works(chat_id)):
+                ledger.complete_work(
+                    chat_id, work_id, status="failed", result_summary="结束时未确认发送"
+                )
+                logger.info("AngelHeart: 消息处理结束，已释放未确认发送的工作")
+        except Exception:
+            logger.exception("AngelHeart: 清理未完成的工作失败")
+
     @filter.event_message_type(
         filter.EventMessageType.GROUP_MESSAGE | filter.EventMessageType.PRIVATE_MESSAGE,
         priority=-10,
@@ -617,6 +633,17 @@ class AngelHeartPlugin(Star):
         """
         chat_id = dialogue_id(event)
         try:
+            result = event.get_result()
+            # AstrBot 4.30 的 STREAMING_FINISH 在适配器返回后才出现，
+            # 后续 respond 阶段直接返回，不再触发 after_message_sent。
+            result_type = getattr(result, "result_content_type", None)
+            if (
+                getattr(result_type, "name", None) == "STREAMING_FINISH"
+                and event.get_extra("angelheart_work_id")
+            ):
+                await self._finish_delivery(event, streaming=True)
+                return
+
             if self._is_upstream_command_event(event):
                 logger.debug(
                     f"AngelHeart[{chat_id}]: 检测到是上游指令事件，跳过 Markdown 清洗。"
@@ -839,25 +866,34 @@ class AngelHeartPlugin(Star):
     @filter.after_message_sent(priority=100)
     @track_runtime_handler
     async def handle_message_sent(self, event: AstrMessageEvent):
-        """
-        消息发送后处理：状态转换、完成工作账本、兜底收口
+        """普通发送与流式结束共用同一次结算。"""
+        await self._finish_delivery(event, streaming=False)
 
-        比 on_decorating_result 更可靠，因为即使消息链为空也会触发。
-        秘书单飞已在放行助理时释放；这里不再用发送完成去占用/释放秘书判断锁。
-        """
+    async def _finish_delivery(self, event: AstrMessageEvent, *, streaming: bool):
         chat_id = dialogue_id(event)
         try:
+            if event.get_extra("angelheart_work_id"):
+                if event.get_extra("angelheart_delivery_handled") is True:
+                    return
+                event.set_extra("angelheart_delivery_handled", True)
+
             logger.debug(f"AngelHeart[{chat_id}]: 消息发送完成，开始后处理...")
 
             # 状态转换：AI发送消息后转换到观测期。流式适配器可能已经
             # 完成实际投递，但 result.chain 仍为空；此时使用 AstrBot 的
             # 统一发送事实标记，避免状态滞留并在回复后误发耐心消息。
             result = event.get_result()
-            has_sent_message = bool(
-                (result and result.chain)
-                or getattr(event, "_has_send_oper", False)
-            )
+            # 流式结束的 chain 是模型结果。微信撤回、拦截时也可能有内容。
+            has_sent_message = bool(getattr(event, "_has_send_oper", False))
+            if streaming:
+                has_sent_message = has_sent_message and not event.is_stopped()
+            else:
+                has_sent_message = has_sent_message or bool(result and result.chain)
             if has_sent_message:
+                if streaming and result and result.chain:
+                    await self.angel_context.debounce_manager.charge_reply_energy(
+                        event, result.chain
+                    )
                 if (chat_id != event.unified_msg_origin and result and result.chain
                         and event.get_extra("ningyin_record_public_reply", False)):
                     event.set_extra("ningyin_record_public_reply", False)

@@ -13,8 +13,9 @@ _HandlerResult = TypeVar("_HandlerResult")
 class RuntimeTaskTracker:
     """追踪 Handler 子任务，只接管已确认的事件 pipeline。"""
 
-    def __init__(self) -> None:
+    def __init__(self, on_pipeline_done: Callable[[object], None] | None = None) -> None:
         self._accepting = True
+        self._on_pipeline_done = on_pipeline_done
         self._children: dict[asyncio.Task, object] = {}
         self._pipelines: dict[asyncio.Task, object] = {}
 
@@ -42,7 +43,9 @@ class RuntimeTaskTracker:
         self._pipelines[pipeline] = event
 
         def _release(done_task: asyncio.Task) -> None:
-            self._pipelines.pop(done_task, None)
+            finished_event = self._pipelines.pop(done_task, None)
+            if finished_event is not None and self._on_pipeline_done is not None:
+                self._on_pipeline_done(finished_event)
 
         pipeline.add_done_callback(_release)
 
