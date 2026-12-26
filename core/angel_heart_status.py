@@ -1,5 +1,6 @@
 """AngelHeart 插件 - 状态系统核心模块"""
 
+from .ningyin_group import dialogue_id
 import time
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
@@ -251,7 +252,7 @@ class StatusChecker:
         优先读入库时写好的 metadata；没有则只对当前事件 Plain 正文判定。
         """
         try:
-            chat_id = getattr(event, "unified_msg_origin", "") or ""
+            chat_id = dialogue_id(event)
             if chat_id and self._is_silenced(chat_id):
                 return False
 

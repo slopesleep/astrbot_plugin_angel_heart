@@ -1,5 +1,6 @@
 """On-demand group chat image viewer."""
 
+from ..core.ningyin_group import dialogue_id
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,7 +60,7 @@ class AngelViewChatImageTool(FunctionTool):
         focus: str = "",
     ) -> Any:
         return await self.conversation_ledger.view_chat_image(
-            chat_id=event.unified_msg_origin,
+            chat_id=dialogue_id(event),
             path=path,
             focus=focus,
             caption_provider_id=self.config_manager.image_caption_provider_id,

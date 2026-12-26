@@ -3,6 +3,7 @@ AngelHeart 插件 - 前台角色 (FrontDesk)
 负责接收并缓存所有合规消息。
 """
 
+from ..core.ningyin_group import dialogue_id
 import asyncio
 import base64
 import copy
@@ -693,7 +694,7 @@ class FrontDesk:
         处理新消息事件 - 集成4状态机制重构版
         根据状态系统智能分流：不在场→缓存，混脸熟→直接回复，被呼唤/观测期→秘书分析
         """
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
         current_time = time.time()
         message_content = event.get_message_outline()
 
@@ -815,7 +816,7 @@ class FrontDesk:
 
     async def _schedule_group_debounce(self, event: AstrMessageEvent):
         """群聊双防抖调度：账本自管，等待挂在事件上。"""
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
         sender_id = str(event.get_sender_id() or "")
         message_id = self._ensure_message_id(event)
 
@@ -897,7 +898,7 @@ class FrontDesk:
 
     async def _activate_group_event(self, event: AstrMessageEvent):
         """防抖到期后激活事件：重建上下文，再请求。"""
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
         logger.debug(
             f"AngelHeart[{chat_id}]: 巡检放行后激活 "
             f"(kind={self.context.debounce_manager.get_debounce_kind(event)}, "

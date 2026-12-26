@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from .ningyin_group import dialogue_id
 import asyncio
 import time
 from dataclasses import dataclass, field
@@ -176,7 +177,7 @@ class DebounceManager:
                 return False
             if event.get_extra("angelheart_energy_charged", False):
                 return False
-            chat_id = str(event.unified_msg_origin or "")
+            chat_id = dialogue_id(event)
         except Exception:
             return False
         if not chat_id:

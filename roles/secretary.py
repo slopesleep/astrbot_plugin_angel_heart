@@ -3,6 +3,7 @@ AngelHeart 插件 - 秘书角色 (Secretary)
 负责定时分析缓存内容，决定是否回复。
 """
 
+from ..core.ningyin_group import dialogue_id
 import asyncio
 from typing import Dict, List
 
@@ -46,7 +47,7 @@ class Secretary:
         - 助理防抖 / 秘书防抖（扣押实现）
         - must_reply 由防抖账本在放行时挂到事件上
         """
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
         current_status = self.angel_context.get_chat_status(chat_id)
         must_reply = self.angel_context.debounce_manager.get_must_reply(event)
         debounce_kind = self.angel_context.debounce_manager.get_debounce_kind(event)

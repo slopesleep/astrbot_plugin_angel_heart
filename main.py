@@ -8,6 +8,7 @@ AngelHeart插件 - 天使心智能群聊/私聊交互插件
 - 私聊：只缓存，主框架队列（无法向运行中子代理注入消息）
 """
 
+from .core.ningyin_group import dialogue_id
 import asyncio
 import time
 import json
@@ -167,7 +168,7 @@ class AngelHeartPlugin(Star):
         """智能回复员 - 事件入口：处理缓存或在唤醒时清空缓存"""
 
         if _is_native_onebot_cron_wakeup(event):
-            chat_id = event.unified_msg_origin
+            chat_id = dialogue_id(event)
             if (
                 self.angel_context.silenced_until.get(chat_id, 0) > time.time()
                 or self._is_cron_target_group_blocked(event)
@@ -199,7 +200,7 @@ class AngelHeartPlugin(Star):
         self, event: AstrMessageEvent, req: ProviderRequest
     ):
         """读取本事件 angelheart_context，供日志与后续钩子使用（不写回 req）"""
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
 
         if hasattr(event, "angelheart_context"):
             try:
@@ -231,7 +232,7 @@ class AngelHeartPlugin(Star):
         self, event: AstrMessageEvent, req: ProviderRequest
     ):
         """将 Prompt 重写任务委托给 FrontDesk 处理"""
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
         if _is_native_onebot_cron_wakeup(event):
             mark_prompt_rewrite_flag(event, False, chat_id)
             return
@@ -260,6 +261,15 @@ class AngelHeartPlugin(Star):
                 mark_prompt_rewrite_flag(event, False, chat_id)
                 return
 
+        if chat_id != event.unified_msg_origin:
+            # Tie personal recall to its owner even if multiple users spoke in this window.
+            req.system_prompt = (req.system_prompt or "") + (
+                "\n这是多人微信群。按发言者 ID 区分成员，同名也不可合并。"
+                f"本轮触发者 ID 为 {event.get_sender_id()}，个人档案和个人记忆仅属于此人。"
+                "按各自发言区分经历、偏好和承诺，引用他人不代表本人观点。"
+                "无法确认归属时先询问。不要公开内部标识、工具结果或私聊内容。"
+            )
+
         await self.front_desk.rewrite_prompt_for_llm(
             chat_id,
             event,
@@ -273,7 +283,7 @@ class AngelHeartPlugin(Star):
         self, event: AstrMessageEvent, run_context: Any, response: LLMResponse
     ):
         """只在 Agent 完成后一次性记录本事件新增的完整 assistant/tool 链。"""
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
 
         # 本轮没有可发送内容时立刻收口：空内容会被框架跳过发送，
         # after_message_sent 不再触发，账本会一直挂在 running。
@@ -289,6 +299,11 @@ class AngelHeartPlugin(Star):
                 )
         except Exception as e:
             logger.debug(f"AngelHeart[{chat_id}]: 完成点空内容判定失败: {e}")
+
+        if chat_id != event.unified_msg_origin:
+            # Never copy agent tool calls or private recall results into a shared ledger.
+            event.set_extra("ningyin_record_public_reply", True)
+            return
 
         try:
             completed_messages = extract_completed_agent_messages(
@@ -403,7 +418,7 @@ class AngelHeartPlugin(Star):
             if not event.is_at_or_wake_command:
                 return False
 
-            chat_id = event.unified_msg_origin
+            chat_id = dialogue_id(event)
             astrbot_conf = self.context.get_config(chat_id)
             provider_settings = astrbot_conf.get("provider_settings", {}) if astrbot_conf else {}
             provider_wake_prefix = (provider_settings.get("wake_prefix", "") or "").strip()
@@ -428,7 +443,7 @@ class AngelHeartPlugin(Star):
 
     def _should_process(self, event: AstrMessageEvent) -> bool:
         """检查是否需要处理此消息"""
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
 
         try:
             # 戳一戳为无文字互动通知，不属于对话内容：入口直接无视。
@@ -567,7 +582,7 @@ class AngelHeartPlugin(Star):
             if not isinstance(messages, list):
                 return
 
-            chat_id = event.unified_msg_origin
+            chat_id = dialogue_id(event)
             if self.angel_context.silenced_until.get(chat_id, 0) > time.time():
                 tool_args["messages"] = []
                 logger.info(
@@ -600,7 +615,7 @@ class AngelHeartPlugin(Star):
         发送前的统一收口：错误信息拦截、闭嘴拦截、引用目标、文本清洗、
         能量结算与长回复转图。
         """
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
         try:
             if self._is_upstream_command_event(event):
                 logger.debug(
@@ -830,7 +845,7 @@ class AngelHeartPlugin(Star):
         比 on_decorating_result 更可靠，因为即使消息链为空也会触发。
         秘书单飞已在放行助理时释放；这里不再用发送完成去占用/释放秘书判断锁。
         """
-        chat_id = event.unified_msg_origin
+        chat_id = dialogue_id(event)
         try:
             logger.debug(f"AngelHeart[{chat_id}]: 消息发送完成，开始后处理...")
 
@@ -843,6 +858,16 @@ class AngelHeartPlugin(Star):
                 or getattr(event, "_has_send_oper", False)
             )
             if has_sent_message:
+                if (chat_id != event.unified_msg_origin and result and result.chain
+                        and event.get_extra("ningyin_record_public_reply", False)):
+                    event.set_extra("ningyin_record_public_reply", False)
+                    public_text = self._extract_sent_message_content(event)
+                    if public_text:
+                        self.angel_context.conversation_ledger.add_message(chat_id, {
+                            "role": "assistant", "content": public_text,
+                            "sender_id": str(event.get_self_id()), "sender_name": "assistant",
+                            "timestamp": time.time(),
+                        })
                 leave_reply_trigger = self.angel_context.debounce_manager.get_leave_reply_trigger(event)
                 try:
                     await self.angel_context.handle_message_sent(
