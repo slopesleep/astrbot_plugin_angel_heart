@@ -7,6 +7,11 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![AstrBot Plugin](https://img.shields.io/badge/AstrBot-Plugin-blue)](https://github.com/Soulter/AstrBot)
 
+> **修改声明 · 2026-12-26**
+>
+> waterwm 基于 [kawayiYokami 的天使之心 2.6.11](https://github.com/kawayiYokami/astrbot_plugin_angel_heart/tree/6007a09788e6995aa704317ddc7cdf259c07f102) 修改并维护[此版本](https://github.com/waterwm/astrbot_plugin_angel_heart)，沿用 [AGPL-3.0](LICENSE) 许可证。
+> 在 `ningyin_weixin` 微信群聊中，同群成员可以接续公开话题，个人记忆仍按成员区分。插件只将机器人实际发出的公开回复补写到群聊历史。
+
 她在群里是什么样？热闹的时候她安静听着，从不抢话；有人叫到她，她立刻接上，还会轻轻戳一下叫她的人；长文她不会直接刷屏，而是排成一张好看的长图发出来，连字体都能挑。聊久了她也会累，说得多就歇得久一点。
 
 她更像个真正的群友，而不是每条消息都要插一句的复读机。
